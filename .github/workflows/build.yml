@@ -1,5 +1,6 @@
-# Builds IronSave and MCM Lock on GitHub's Windows machines and offers
-# ready-to-install mod archives under "Artifacts" on the run's page.
+# Builds every mod in mods.zip (each folder with a CMakeLists.txt) on GitHub's
+# Windows machines and offers one ready-to-install archive per mod under
+# "Artifacts" on the run's page. Adding a new mod needs no change here.
 name: Build mods
 
 on:
@@ -7,24 +8,37 @@ on:
   workflow_dispatch: # adds a "Run workflow" button on the Actions tab
 
 jobs:
+  find-mods:
+    runs-on: ubuntu-latest
+    outputs:
+      projects: ${{ steps.list.outputs.projects }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: List the mods in mods.zip
+        id: list
+        run: |
+          if [ -f mods.zip ]; then unzip -q -o mods.zip; fi
+          projects=$(for f in */CMakeLists.txt; do [ -e "$f" ] && dirname "$f"; done | jq -R . | jq -sc .)
+          echo "Found: $projects"
+          if [ "$projects" = "[]" ]; then echo "No mods found. Upload mods.zip to the top level of the repository."; exit 1; fi
+          echo "projects=$projects" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: find-mods
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        project: [IronSave, MCMLock]
+        project: ${{ fromJson(needs.find-mods.outputs.projects) }}
 
     steps:
       - name: Get the source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Unpack mods.zip
         shell: pwsh
         run: |
           if (Test-Path mods.zip) { Expand-Archive mods.zip -DestinationPath . -Force }
-          if (-not (Test-Path "${{ matrix.project }}/CMakeLists.txt")) {
-            throw "Could not find ${{ matrix.project }}/CMakeLists.txt. Upload mods.zip to the top level of the repository."
-          }
 
       - name: Set up vcpkg
         shell: pwsh
@@ -32,11 +46,6 @@ jobs:
           git clone https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP\vcpkg"
           & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
           "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Pick current library versions
-        shell: pwsh
-        working-directory: ${{ matrix.project }}
-        run: '& "$env:VCPKG_ROOT\vcpkg.exe" x-update-baseline'
 
       - name: Configure
         shell: pwsh
@@ -61,7 +70,7 @@ jobs:
           Get-ChildItem $out -Recurse | Select-Object FullName
 
       - name: Upload the mod archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.project }}
           path: package/${{ matrix.project }}
